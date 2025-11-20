@@ -1,0 +1,217 @@
+version: 0.2
+
+# Terraform Plan BuildSpec
+# Generates Terraform execution plan for infrastructure changes
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+    commands:
+      - echo "Installing Terraform..."
+      - apt-get update -y
+      - apt-get install -y unzip curl wget jq
+
+      # Install Terraform
+      - wget https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip
+      - unzip terraform_${TF_VERSION}_linux_amd64.zip
+      - mv terraform /usr/local/bin/
+      - terraform version
+
+      # Install AWS CLI v2 (if not already available)
+      - curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+      - unzip awscliv2.zip
+      - ./aws/install --update
+
+  pre_build:
+    commands:
+      - echo "Environment: $ENVIRONMENT"
+      - echo "Target Account: $TARGET_ACCOUNT_ID"
+      - echo "Cross Account Role: $CROSS_ACCOUNT_ROLE"
+
+      # Assume cross-account role if provided
+      - |
+        if [ ! -z "$CROSS_ACCOUNT_ROLE" ] && [ ! -z "$EXTERNAL_ID" ]; then
+          echo "Assuming cross-account role: $CROSS_ACCOUNT_ROLE"
+
+          # Assume the role
+          ROLE_CREDS=$(aws sts assume-role \
+            --role-arn "$CROSS_ACCOUNT_ROLE" \
+            --role-session-name "terraform-plan-$ENVIRONMENT-$(date +%s)" \
+            --external-id "$EXTERNAL_ID" \
+            --duration-seconds 3600)
+
+          # Extract credentials
+          export AWS_ACCESS_KEY_ID=$(echo $ROLE_CREDS | jq -r '.Credentials.AccessKeyId')
+          export AWS_SECRET_ACCESS_KEY=$(echo $ROLE_CREDS | jq -r '.Credentials.SecretAccessKey')
+          export AWS_SESSION_TOKEN=$(echo $ROLE_CREDS | jq -r '.Credentials.SessionToken')
+
+          echo "Successfully assumed cross-account role"
+          aws sts get-caller-identity
+        fi
+
+      # Set up backend configuration
+      - echo "Setting up Terraform backend configuration..."
+      - |
+        cat > backend.conf << EOF
+        bucket         = "${PROJECT_NAME:-terraform-multiaccount-infra}-state-${TARGET_ACCOUNT_ID:-$AWS_ACCOUNT_ID}"
+        key            = "environments/$ENVIRONMENT/terraform.tfstate"
+        region         = "$AWS_DEFAULT_REGION"
+        encrypt        = true
+        dynamodb_table = "${PROJECT_NAME:-terraform-multiaccount-infra}-locks"
+        EOF
+
+      # Set up terraform variables
+      - echo "Setting up Terraform variables..."
+      - |
+        cat > terraform.tfvars << EOF
+        project_name = "${PROJECT_NAME:-terraform-multiaccount-infra}"
+        aws_region = "$AWS_DEFAULT_REGION"
+        cross_account_role_arn = "$CROSS_ACCOUNT_ROLE"
+        external_id = "$EXTERNAL_ID"
+        EOF
+
+      # Add environment-specific configurations
+      - |
+        case $ENVIRONMENT in
+          dev)
+            cat >> terraform.tfvars << EOF
+        enable_nat_gateway = false
+        enable_cloudtrail = false
+        instance_types = {
+          web = "t3.micro"
+          app = "t3.micro"
+        }
+        EOF
+            ;;
+          qa)
+            cat >> terraform.tfvars << EOF
+        enable_nat_gateway = true
+        enable_cloudtrail = true
+        instance_types = {
+          web = "t3.small"
+          app = "t3.small"
+        }
+        EOF
+            ;;
+          staging)
+            cat >> terraform.tfvars << EOF
+        enable_nat_gateway = true
+        enable_cloudtrail = true
+        enable_multi_region = true
+        instance_types = {
+          web = "t3.medium"
+          app = "t3.medium"
+        }
+        EOF
+            ;;
+          prod)
+            cat >> terraform.tfvars << EOF
+        enable_nat_gateway = true
+        enable_cloudtrail = true
+        enable_multi_region = true
+        instance_types = {
+          web = "t3.large"
+          app = "t3.large"
+        }
+        EOF
+            ;;
+        esac
+
+  build:
+    commands:
+      - echo "Running Terraform plan for $ENVIRONMENT environment..."
+      - cd environments/$ENVIRONMENT
+
+      # Initialize Terraform
+      - echo "Initializing Terraform..."
+      - terraform init -backend-config=../../backend.conf -input=false
+
+      # Select or create workspace
+      - echo "Managing Terraform workspace..."
+      - terraform workspace select $ENVIRONMENT || terraform workspace new $ENVIRONMENT
+
+      # Validate Terraform configuration
+      - echo "Validating Terraform configuration..."
+      - terraform validate
+
+      # Generate and save the plan
+      - echo "Generating Terraform plan..."
+      - terraform plan \
+          -var-file=../../terraform.tfvars \
+          -out=terraform.tfplan \
+          -detailed-exitcode \
+          -lock-timeout=300s
+
+      # Save plan exit code for later use
+      - echo $? > plan_exit_code.txt
+
+      # Convert plan to JSON for analysis
+      - echo "Converting plan to JSON format..."
+      - terraform show -json terraform.tfplan > terraform-plan.json
+
+      # Generate human-readable plan summary
+      - echo "Generating plan summary..."
+      - |
+        cat > plan-summary.txt << EOF
+        === TERRAFORM PLAN SUMMARY ===
+        Environment: $ENVIRONMENT
+        Target Account: $TARGET_ACCOUNT_ID
+        Region: $AWS_DEFAULT_REGION
+        Timestamp: $(date -u)
+
+        EOF
+
+      # Extract plan statistics
+      - |
+        if [ -f "terraform-plan.json" ]; then
+          TO_ADD=$(jq -r '[.resource_changes[]? | select(.change.actions[] == "create")] | length' terraform-plan.json)
+          TO_CHANGE=$(jq -r '[.resource_changes[]? | select(.change.actions[] == "update")] | length' terraform-plan.json)
+          TO_DESTROY=$(jq -r '[.resource_changes[]? | select(.change.actions[] == "delete")] | length' terraform-plan.json)
+
+          cat >> plan-summary.txt << EOF
+        Resources to ADD: $TO_ADD
+        Resources to CHANGE: $TO_CHANGE
+        Resources to DESTROY: $TO_DESTROY
+
+        EOF
+
+          if [ "$TO_ADD" -gt "0" ] || [ "$TO_CHANGE" -gt "0" ] || [ "$TO_DESTROY" -gt "0" ]; then
+            echo "=== RESOURCE CHANGES ===" >> plan-summary.txt
+            jq -r '.resource_changes[]? | select(.change.actions[] != "no-op") | "- \(.change.actions | join(",") | ascii_upcase): \(.address)"' terraform-plan.json >> plan-summary.txt
+          fi
+        fi
+
+      - cat plan-summary.txt
+
+      # Check for any potential issues
+      - echo "Analyzing plan for potential issues..."
+      - |
+        PLAN_EXIT_CODE=$(cat plan_exit_code.txt)
+        if [ "$PLAN_EXIT_CODE" -eq "1" ]; then
+          echo "⚠️ Terraform plan failed or had errors"
+          exit 1
+        elif [ "$PLAN_EXIT_CODE" -eq "2" ]; then
+          echo "✅ Terraform plan succeeded with changes"
+        else
+          echo "✅ Terraform plan succeeded with no changes"
+        fi
+
+  post_build:
+    commands:
+      - echo "Terraform plan completed successfully!"
+      - |
+        if [ -f "environments/$ENVIRONMENT/plan-summary.txt" ]; then
+          echo "=== FINAL PLAN SUMMARY ==="
+          cat environments/$ENVIRONMENT/plan-summary.txt
+        fi
+
+artifacts:
+  files:
+    - 'environments/$ENVIRONMENT/terraform.tfplan'
+    - 'environments/$ENVIRONMENT/terraform-plan.json'
+    - 'environments/$ENVIRONMENT/plan-summary.txt'
+    - 'environments/$ENVIRONMENT/plan_exit_code.txt'
+    - 'backend.conf'
+    - 'terraform.tfvars'
+  name: terraform-plan-$ENVIRONMENT-artifacts

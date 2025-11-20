@@ -1,0 +1,40 @@
+# Terraform Backend Configuration Template for Environment Deployments
+# This template should be customized for each environment
+
+# Instructions:
+# 1. Replace ENVIRONMENT with: dev, qa, staging, or prod
+# 2. Replace ACCOUNT-ID with the target AWS account ID
+# 3. Replace PROJECT-NAME with your actual project name
+# 4. Ensure the S3 bucket and DynamoDB table exist in the target account
+
+# S3 Bucket for storing Terraform state
+# Format: <project-name>-state-<account-id>
+bucket = "PROJECT-NAME-state-ACCOUNT-ID"
+
+# State file path within the bucket
+# This separates state files by environment
+key = "environments/ENVIRONMENT/terraform.tfstate"
+
+# AWS Region where the S3 bucket is located
+region = "us-east-1"
+
+# Enable encryption of state file
+encrypt = true
+
+# DynamoDB table for state locking
+# Format: <project-name>-locks
+dynamodb_table = "PROJECT-NAME-locks"
+
+# Example for Development Environment:
+# bucket         = "terraform-multiaccount-infra-state-111111111111"
+# key            = "environments/dev/terraform.tfstate"
+# region         = "us-east-1"
+# encrypt        = true
+# dynamodb_table = "terraform-multiaccount-infra-locks"
+
+# Example for Production Environment:
+# bucket         = "terraform-multiaccount-infra-state-444444444444"
+# key            = "environments/prod/terraform.tfstate"
+# region         = "us-east-1"
+# encrypt        = true
+# dynamodb_table = "terraform-multiaccount-infra-locks"

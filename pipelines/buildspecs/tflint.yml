@@ -1,0 +1,137 @@
+version: 0.2
+
+# Terraform Lint BuildSpec
+# Validates Terraform code for syntax, best practices, and potential issues
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+    commands:
+      - echo "Installing terraform and tflint..."
+      - apt-get update -y
+      - apt-get install -y unzip curl wget
+
+      # Install Terraform
+      - wget https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip
+      - unzip terraform_${TF_VERSION}_linux_amd64.zip
+      - mv terraform /usr/local/bin/
+      - terraform version
+
+      # Install TFLint
+      - curl -s https://raw.githubusercontent.com/terraform-linters/tflint/master/install_linux.sh | bash
+      - tflint --version
+
+      # Install TFSec (additional security scanning)
+      - curl -s https://raw.githubusercontent.com/aquasecurity/tfsec/master/scripts/install_linux.sh | bash
+      - tfsec --version
+
+  pre_build:
+    commands:
+      - echo "Setting up TFLint configuration..."
+      - |
+        cat > .tflint.hcl << EOF
+        config {
+          module = true
+          force = false
+        }
+
+        plugin "aws" {
+          enabled = true
+          version = "0.29.0"
+          source  = "github.com/terraform-linters/tflint-ruleset-aws"
+        }
+
+        rule "terraform_deprecated_interpolation" {
+          enabled = true
+        }
+
+        rule "terraform_unused_declarations" {
+          enabled = true
+        }
+
+        rule "terraform_comment_syntax" {
+          enabled = true
+        }
+
+        rule "terraform_documented_outputs" {
+          enabled = true
+        }
+
+        rule "terraform_documented_variables" {
+          enabled = true
+        }
+
+        rule "terraform_typed_variables" {
+          enabled = true
+        }
+
+        rule "terraform_module_pinned_source" {
+          enabled = true
+        }
+
+        rule "terraform_naming_convention" {
+          enabled = true
+        }
+
+        rule "terraform_standard_module_structure" {
+          enabled = true
+        }
+        EOF
+
+  build:
+    commands:
+      - echo "Running Terraform validation and linting..."
+
+      # Initialize TFLint
+      - echo "Initializing TFLint..."
+      - tflint --init
+
+      # Run Terraform fmt check
+      - echo "Checking Terraform format..."
+      - terraform fmt -check -recursive -diff .
+
+      # Validate Terraform syntax in each directory
+      - echo "Validating Terraform syntax..."
+      - find . -name "*.tf" -exec dirname {} \; | sort -u | while read dir; do
+          echo "Validating $dir..."
+          cd "$dir"
+          if [ -f "main.tf" ] || [ -f "*.tf" ]; then
+            terraform init -backend=false -input=false
+            terraform validate
+          fi
+          cd - > /dev/null
+        done
+
+      # Run TFLint on all directories
+      - echo "Running TFLint..."
+      - find . -name "*.tf" -exec dirname {} \; | sort -u | while read dir; do
+          echo "Linting $dir..."
+          tflint --chdir="$dir"
+        done
+
+      # Run TFSec security scan
+      - echo "Running TFSec security scan..."
+      - tfsec . --format json --out tfsec-results.json --soft-fail
+      - tfsec . --format lovely --soft-fail
+
+  post_build:
+    commands:
+      - echo "Terraform validation and linting completed successfully!"
+      - |
+        if [ -f "tfsec-results.json" ]; then
+          echo "TFSec security scan results:"
+          cat tfsec-results.json | python3 -m json.tool
+        fi
+
+reports:
+  tflint-report:
+    files:
+      - 'tfsec-results.json'
+    file-format: 'JUNITXML'
+    name: 'TFLint-Report'
+
+artifacts:
+  files:
+    - '**/*'
+  name: tflint-artifacts

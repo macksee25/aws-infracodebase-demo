@@ -1,0 +1,30 @@
+# Terraform Backend Configuration for Pipeline Infrastructure
+# This file configures the S3 backend for storing Terraform state
+
+# S3 Bucket for storing Terraform state
+# Format: <project-name>-pipeline-state-<account-id>
+bucket = "terraform-multiaccount-infra-pipeline-state-123456789012"
+
+# State file path within the bucket
+key = "pipeline/terraform.tfstate"
+
+# AWS Region where the S3 bucket is located
+region = "us-east-1"
+
+# Enable encryption of state file
+encrypt = true
+
+# DynamoDB table for state locking
+# Format: <project-name>-pipeline-locks
+dynamodb_table = "terraform-multiaccount-infra-pipeline-locks"
+
+# Additional security configurations
+# acl = "private"
+# server_side_encryption_configuration {
+#   rule {
+#     apply_server_side_encryption_by_default {
+#       kms_master_key_id = "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012"
+#       sse_algorithm     = "aws:kms"
+#     }
+#   }
+# }

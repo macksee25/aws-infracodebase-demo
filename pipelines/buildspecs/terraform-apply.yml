@@ -1,0 +1,216 @@
+version: 0.2
+
+# Terraform Apply BuildSpec
+# Applies Terraform execution plan to provision/update infrastructure
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+    commands:
+      - echo "Installing Terraform..."
+      - apt-get update -y
+      - apt-get install -y unzip curl wget jq
+
+      # Install Terraform
+      - wget https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_amd64.zip
+      - unzip terraform_${TF_VERSION}_linux_amd64.zip
+      - mv terraform /usr/local/bin/
+      - terraform version
+
+      # Install AWS CLI v2 (if not already available)
+      - curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+      - unzip awscliv2.zip
+      - ./aws/install --update
+
+  pre_build:
+    commands:
+      - echo "Environment: $ENVIRONMENT"
+      - echo "Target Account: $TARGET_ACCOUNT_ID"
+      - echo "Cross Account Role: $CROSS_ACCOUNT_ROLE"
+
+      # Assume cross-account role if provided
+      - |
+        if [ ! -z "$CROSS_ACCOUNT_ROLE" ] && [ ! -z "$EXTERNAL_ID" ]; then
+          echo "Assuming cross-account role: $CROSS_ACCOUNT_ROLE"
+
+          # Assume the role
+          ROLE_CREDS=$(aws sts assume-role \
+            --role-arn "$CROSS_ACCOUNT_ROLE" \
+            --role-session-name "terraform-apply-$ENVIRONMENT-$(date +%s)" \
+            --external-id "$EXTERNAL_ID" \
+            --duration-seconds 3600)
+
+          # Extract credentials
+          export AWS_ACCESS_KEY_ID=$(echo $ROLE_CREDS | jq -r '.Credentials.AccessKeyId')
+          export AWS_SECRET_ACCESS_KEY=$(echo $ROLE_CREDS | jq -r '.Credentials.SecretAccessKey')
+          export AWS_SESSION_TOKEN=$(echo $ROLE_CREDS | jq -r '.Credentials.SessionToken')
+
+          echo "Successfully assumed cross-account role"
+          aws sts get-caller-identity
+        fi
+
+      # Verify plan file exists
+      - echo "Verifying Terraform plan file..."
+      - |
+        if [ ! -f "environments/$ENVIRONMENT/terraform.tfplan" ]; then
+          echo "❌ ERROR: Terraform plan file not found!"
+          echo "Expected: environments/$ENVIRONMENT/terraform.tfplan"
+          ls -la environments/$ENVIRONMENT/ || true
+          exit 1
+        fi
+
+      # Set up backend configuration (should be same as plan stage)
+      - echo "Setting up Terraform backend configuration..."
+      - |
+        cat > backend.conf << EOF
+        bucket         = "${PROJECT_NAME:-terraform-multiaccount-infra}-state-${TARGET_ACCOUNT_ID:-$AWS_ACCOUNT_ID}"
+        key            = "environments/$ENVIRONMENT/terraform.tfstate"
+        region         = "$AWS_DEFAULT_REGION"
+        encrypt        = true
+        dynamodb_table = "${PROJECT_NAME:-terraform-multiaccount-infra}-locks"
+        EOF
+
+      # Pre-apply safety checks
+      - echo "Performing pre-apply safety checks..."
+      - |
+        # Check if this is a destructive change
+        if [ -f "environments/$ENVIRONMENT/terraform-plan.json" ]; then
+          DESTROY_COUNT=$(jq -r '[.resource_changes[]? | select(.change.actions[] == "delete")] | length' environments/$ENVIRONMENT/terraform-plan.json)
+
+          if [ "$DESTROY_COUNT" -gt "0" ]; then
+            echo "⚠️  WARNING: This plan will DESTROY $DESTROY_COUNT resources!"
+            if [ "$ENVIRONMENT" == "prod" ] && [ "$DESTROY_COUNT" -gt "5" ]; then
+              echo "❌ SAFETY CHECK FAILED: Too many resources to destroy in production ($DESTROY_COUNT)"
+              echo "Manual intervention required for production deployments with >5 destroys"
+              # Uncomment to enable safety check:
+              # exit 1
+            fi
+          fi
+        fi
+
+  build:
+    commands:
+      - echo "Applying Terraform plan for $ENVIRONMENT environment..."
+      - cd environments/$ENVIRONMENT
+
+      # Initialize Terraform (should already be initialized, but ensure consistency)
+      - echo "Initializing Terraform..."
+      - terraform init -backend-config=../../backend.conf -input=false
+
+      # Select workspace
+      - echo "Selecting Terraform workspace..."
+      - terraform workspace select $ENVIRONMENT
+
+      # Verify state lock is available
+      - echo "Checking Terraform state lock..."
+      - terraform force-unlock -force $(date +%s) || true
+
+      # Apply the plan
+      - echo "Applying Terraform plan..."
+      - terraform apply \
+          -input=false \
+          -auto-approve \
+          -lock-timeout=300s \
+          terraform.tfplan
+
+      # Generate outputs
+      - echo "Generating Terraform outputs..."
+      - terraform output -json > terraform-outputs.json || echo "{}" > terraform-outputs.json
+
+      # Generate apply summary
+      - echo "Generating apply summary..."
+      - |
+        cat > apply-summary.txt << EOF
+        === TERRAFORM APPLY SUMMARY ===
+        Environment: $ENVIRONMENT
+        Target Account: $TARGET_ACCOUNT_ID
+        Region: $AWS_DEFAULT_REGION
+        Applied At: $(date -u)
+        Status: SUCCESS
+
+        EOF
+
+      # Add key outputs to summary if available
+      - |
+        if [ -s "terraform-outputs.json" ] && [ "$(cat terraform-outputs.json)" != "{}" ]; then
+          echo "=== KEY OUTPUTS ===" >> apply-summary.txt
+
+          # Extract commonly useful outputs
+          VPC_ID=$(jq -r '.vpc_id.value // empty' terraform-outputs.json)
+          ALB_DNS=$(jq -r '.alb_dns_name.value // empty' terraform-outputs.json)
+          ACCOUNT_ID=$(jq -r '.account_id.value // empty' terraform-outputs.json)
+
+          [ ! -z "$VPC_ID" ] && echo "VPC ID: $VPC_ID" >> apply-summary.txt
+          [ ! -z "$ALB_DNS" ] && echo "Load Balancer DNS: $ALB_DNS" >> apply-summary.txt
+          [ ! -z "$ACCOUNT_ID" ] && echo "Deployed to Account: $ACCOUNT_ID" >> apply-summary.txt
+
+          echo "" >> apply-summary.txt
+          echo "All outputs:" >> apply-summary.txt
+          jq -r 'to_entries[] | "- \(.key): \(.value.value // "null")"' terraform-outputs.json >> apply-summary.txt
+        fi
+
+      - cat apply-summary.txt
+
+      # Perform post-deployment validation
+      - echo "Performing post-deployment validation..."
+      - |
+        # Basic AWS resource validation
+        if [ ! -z "$VPC_ID" ]; then
+          echo "Validating VPC: $VPC_ID"
+          aws ec2 describe-vpcs --vpc-ids "$VPC_ID" --query 'Vpcs[0].State' --output text
+        fi
+
+        # Health check for Load Balancer if available
+        if [ ! -z "$ALB_DNS" ]; then
+          echo "Load Balancer DNS configured: https://$ALB_DNS"
+          # Note: Health checks would need actual application deployment
+        fi
+
+      # Clean up plan file (security best practice)
+      - echo "Cleaning up plan file..."
+      - rm -f terraform.tfplan
+
+  post_build:
+    commands:
+      - echo "Terraform apply completed successfully!"
+      - |
+        if [ -f "environments/$ENVIRONMENT/apply-summary.txt" ]; then
+          echo "=== DEPLOYMENT SUMMARY ==="
+          cat environments/$ENVIRONMENT/apply-summary.txt
+        fi
+
+      # Trigger any post-deployment actions
+      - |
+        case $ENVIRONMENT in
+          dev)
+            echo "✅ Development environment deployed successfully"
+            echo "🔗 Developers can now access the dev environment"
+            ;;
+          qa)
+            echo "✅ QA environment deployed successfully"
+            echo "🧪 QA team can begin testing"
+            ;;
+          staging)
+            echo "✅ Staging environment deployed successfully"
+            echo "🎭 Staging environment ready for pre-production testing"
+            ;;
+          prod)
+            echo "✅ Production environment deployed successfully"
+            echo "🚀 Production deployment complete!"
+            echo "📊 Monitor dashboards and alerts for system health"
+            ;;
+        esac
+
+artifacts:
+  files:
+    - 'environments/$ENVIRONMENT/terraform-outputs.json'
+    - 'environments/$ENVIRONMENT/apply-summary.txt'
+    - 'backend.conf'
+  name: terraform-apply-$ENVIRONMENT-artifacts
+
+reports:
+  terraform-apply:
+    files:
+      - 'environments/$ENVIRONMENT/apply-summary.txt'
+    name: 'Terraform-Apply-Report'

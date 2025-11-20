@@ -1,0 +1,92 @@
+# Terraform Variables for Pipeline Infrastructure
+# Copy this file to terraform.tfvars and customize the values
+
+# Project Configuration
+project_name = "terraform-multiaccount-infra"
+aws_region   = "us-east-1"
+
+# Target Account IDs for Multi-Account Deployment
+target_account_ids = {
+  dev     = "111111111111"  # Development Account ID
+  qa      = "222222222222"  # QA Account ID
+  staging = "333333333333"  # Staging Account ID
+  prod    = "444444444444"  # Production Account ID
+}
+
+# Security Configuration
+external_id = "your-secure-external-id-here"  # Generate a unique, secure external ID
+
+# Allowed regions for deployment
+allowed_regions = [
+  "us-east-1",
+  "us-west-2",
+  "eu-central-1"
+]
+
+# Pipeline Configuration
+terraform_version = "1.6.6"
+source_branch    = "main"
+
+# Notification Configuration
+notification_email = "devops@yourcompany.com"
+
+# KMS Configuration
+kms_deletion_window_in_days = 7
+enable_kms_key_rotation    = true
+
+# Optional Features
+enable_cloudtrail = true
+
+# Common Tags
+common_tags = {
+  Project     = "terraform-multiaccount-infra"
+  Owner       = "DevOps Team"
+  Environment = "pipeline"
+  ManagedBy   = "Terraform"
+  Company     = "YourCompany"
+  CostCenter  = "Engineering"
+}
+
+# Environment-specific configurations
+environment_configs = {
+  dev = {
+    vpc_cidr              = "10.1.0.0/16"
+    public_subnet_cidrs   = ["10.1.1.0/24", "10.1.2.0/24"]
+    private_subnet_cidrs  = ["10.1.10.0/24", "10.1.20.0/24"]
+    enable_nat_gateway    = false
+    instance_types        = { web = "t3.micro", app = "t3.micro" }
+    min_size             = 1
+    max_size             = 2
+    desired_capacity     = 1
+  }
+  qa = {
+    vpc_cidr              = "10.2.0.0/16"
+    public_subnet_cidrs   = ["10.2.1.0/24", "10.2.2.0/24"]
+    private_subnet_cidrs  = ["10.2.10.0/24", "10.2.20.0/24"]
+    enable_nat_gateway    = true
+    instance_types        = { web = "t3.small", app = "t3.small" }
+    min_size             = 1
+    max_size             = 3
+    desired_capacity     = 2
+  }
+  staging = {
+    vpc_cidr              = "10.3.0.0/16"
+    public_subnet_cidrs   = ["10.3.1.0/24", "10.3.2.0/24", "10.3.3.0/24"]
+    private_subnet_cidrs  = ["10.3.10.0/24", "10.3.20.0/24", "10.3.30.0/24"]
+    enable_nat_gateway    = true
+    instance_types        = { web = "t3.medium", app = "t3.medium" }
+    min_size             = 2
+    max_size             = 4
+    desired_capacity     = 2
+  }
+  prod = {
+    vpc_cidr              = "10.0.0.0/16"
+    public_subnet_cidrs   = ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]
+    private_subnet_cidrs  = ["10.0.10.0/24", "10.0.20.0/24", "10.0.30.0/24"]
+    enable_nat_gateway    = true
+    instance_types        = { web = "t3.large", app = "t3.large" }
+    min_size             = 2
+    max_size             = 10
+    desired_capacity     = 3
+  }
+}

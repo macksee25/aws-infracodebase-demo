@@ -1,0 +1,92 @@
+# Terraform Variables Template for Environment Deployments
+# Copy this template to each environment directory and customize
+
+# Basic Configuration
+project_name = "terraform-multiaccount-infra"
+aws_region   = "us-east-1"
+
+# Cross-account Role Configuration (for CodeBuild deployments)
+# These will be set automatically by the CI/CD pipeline
+# cross_account_role_arn = "arn:aws:iam::ACCOUNT-ID:role/terraform-multiaccount-infra-cross-account-deployment-ENVIRONMENT"
+# external_id = "your-external-id"
+
+# Environment-Specific Network Configuration
+# Customize these values for each environment
+
+# Development Environment Example:
+# vpc_cidr              = "10.1.0.0/16"
+# public_subnet_cidrs   = ["10.1.1.0/24", "10.1.2.0/24"]
+# private_subnet_cidrs  = ["10.1.10.0/24", "10.1.20.0/24"]
+# enable_nat_gateway    = false
+# enable_vpc_flow_logs  = true
+# enable_multi_region   = false
+# enable_cloudtrail     = false
+
+# QA Environment Example:
+# vpc_cidr              = "10.2.0.0/16"
+# public_subnet_cidrs   = ["10.2.1.0/24", "10.2.2.0/24"]
+# private_subnet_cidrs  = ["10.2.10.0/24", "10.2.20.0/24"]
+# enable_nat_gateway    = true
+# enable_vpc_flow_logs  = true
+# enable_multi_region   = false
+# enable_cloudtrail     = true
+
+# Staging Environment Example:
+# vpc_cidr              = "10.3.0.0/16"
+# public_subnet_cidrs   = ["10.3.1.0/24", "10.3.2.0/24", "10.3.3.0/24"]
+# private_subnet_cidrs  = ["10.3.10.0/24", "10.3.20.0/24", "10.3.30.0/24"]
+# enable_nat_gateway    = true
+# enable_vpc_flow_logs  = true
+# enable_multi_region   = true
+# enable_cloudtrail     = true
+
+# Production Environment Example:
+# vpc_cidr              = "10.0.0.0/16"
+# public_subnet_cidrs   = ["10.0.1.0/24", "10.0.2.0/24", "10.0.3.0/24"]
+# private_subnet_cidrs  = ["10.0.10.0/24", "10.0.20.0/24", "10.0.30.0/24"]
+# enable_nat_gateway    = true
+# enable_vpc_flow_logs  = true
+# enable_multi_region   = true
+# enable_cloudtrail     = true
+
+# SSL Certificate Configuration
+# ssl_certificate_arn      = "arn:aws:acm:us-east-1:ACCOUNT-ID:certificate/certificate-id"
+# ssl_certificate_arn_west = "arn:aws:acm:us-west-2:ACCOUNT-ID:certificate/certificate-id"
+
+# Multi-region Configuration
+west_vpc_cidr             = "10.X1.0.0/16"  # Replace X with environment-specific number
+west_public_subnet_cidrs  = ["10.X1.1.0/24", "10.X1.2.0/24"]
+west_private_subnet_cidrs = ["10.X1.10.0/24", "10.X1.20.0/24"]
+
+# Compute Configuration
+instance_types = {
+  web = "t3.micro"   # Adjust based on environment needs
+  app = "t3.micro"   # Adjust based on environment needs
+  db  = "t3.micro"   # Adjust based on environment needs
+}
+
+min_size         = 1    # Auto Scaling Group minimum
+max_size         = 2    # Auto Scaling Group maximum
+desired_capacity = 1    # Auto Scaling Group desired
+
+# Database Configuration
+db_instance_class           = "db.t3.micro"
+db_allocated_storage        = 20
+db_backup_retention_period  = 1  # Adjust based on environment needs
+
+# KMS Configuration
+kms_deletion_window_in_days = 7
+enable_kms_key_rotation    = true
+
+# Notifications
+notification_email = "devops@yourcompany.com"
+
+# Common Tags - Customize for your organization
+common_tags = {
+  Project     = "terraform-multiaccount-infra"
+  Owner       = "DevOps Team"
+  ManagedBy   = "Terraform"
+  Company     = "YourCompany"
+  CostCenter  = "Engineering"
+  Environment = "ENVIRONMENT"  # Replace with actual environment name
+}

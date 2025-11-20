@@ -1,0 +1,150 @@
+version: 0.2
+
+# Checkov Security Scan BuildSpec
+# Performs security and compliance scanning of Infrastructure as Code
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+    commands:
+      - echo "Installing Checkov and dependencies..."
+      - pip3 install --upgrade pip
+      - pip3 install checkov
+      - checkov --version
+
+      # Install additional security tools
+      - pip3 install detect-secrets
+      - apt-get update -y && apt-get install -y jq
+
+  pre_build:
+    commands:
+      - echo "Setting up Checkov configuration..."
+      - |
+        cat > .checkov.yml << EOF
+        # Checkov Configuration
+        directory:
+          - "."
+
+        # Output formats
+        output: [cli, json, junit, sarif]
+
+        # Severity levels
+        check:
+          - CKV_AWS_*
+          - CKV_TF_*
+
+        # Skip specific checks if needed (customize per environment)
+        skip-check:
+          # Skip these for demo purposes - customize as needed
+          - CKV_AWS_79   # S3 bucket public access block - might be needed for static sites
+          - CKV_AWS_144  # S3 bucket cross-region replication
+
+        # Frameworks to scan
+        framework:
+          - terraform
+          - terraform_plan
+          - secrets
+
+        # External checks directory
+        external-checks-dir: []
+
+        # Custom policies directory
+        external-checks-git: []
+
+        # Compact output
+        compact: false
+
+        # Quiet mode
+        quiet: false
+
+        # Soft fail mode (don't fail build on findings)
+        soft-fail: true
+        EOF
+
+  build:
+    commands:
+      - echo "Running Checkov security scans..."
+
+      # Scan for secrets first
+      - echo "Scanning for hardcoded secrets..."
+      - detect-secrets scan --all-files --baseline .secrets.baseline || true
+
+      # Create output directory
+      - mkdir -p reports
+
+      # Run Checkov scan on Terraform files
+      - echo "Running Checkov security scan..."
+      - checkov -d . \
+          --config-file .checkov.yml \
+          --output cli \
+          --output json \
+          --output junit \
+          --output sarif \
+          --output-file-path reports/ \
+          --soft-fail
+
+      # Generate summary report
+      - echo "Generating security scan summary..."
+      - |
+        if [ -f "reports/results_json.json" ]; then
+          echo "=== CHECKOV SECURITY SCAN SUMMARY ===" > reports/security-summary.txt
+          echo "" >> reports/security-summary.txt
+
+          PASSED=$(jq '.summary.passed // 0' reports/results_json.json)
+          FAILED=$(jq '.summary.failed // 0' reports/results_json.json)
+          SKIPPED=$(jq '.summary.skipped // 0' reports/results_json.json)
+
+          echo "✅ Passed Checks: $PASSED" >> reports/security-summary.txt
+          echo "❌ Failed Checks: $FAILED" >> reports/security-summary.txt
+          echo "⏭️  Skipped Checks: $SKIPPED" >> reports/security-summary.txt
+          echo "" >> reports/security-summary.txt
+
+          if [ "$FAILED" -gt "0" ]; then
+            echo "🔍 Failed Checks Details:" >> reports/security-summary.txt
+            jq -r '.results.failed_checks[]? | "- \(.check_id): \(.file_path) - \(.check_name)"' reports/results_json.json >> reports/security-summary.txt
+          fi
+
+          echo "" >> reports/security-summary.txt
+          echo "📊 For detailed results, check the full reports in the artifacts." >> reports/security-summary.txt
+
+          # Display summary
+          cat reports/security-summary.txt
+        fi
+
+      # Check for critical/high severity issues (customize thresholds as needed)
+      - echo "Evaluating scan results..."
+      - |
+        if [ -f "reports/results_json.json" ]; then
+          CRITICAL_HIGH_COUNT=$(jq '[.results.failed_checks[]? | select(.severity == "CRITICAL" or .severity == "HIGH")] | length' reports/results_json.json)
+          echo "Critical/High severity issues found: $CRITICAL_HIGH_COUNT"
+
+          # Uncomment the following lines to fail the build on critical/high issues
+          # if [ "$CRITICAL_HIGH_COUNT" -gt "5" ]; then
+          #   echo "Build failed: Too many critical/high severity security issues found ($CRITICAL_HIGH_COUNT)"
+          #   exit 1
+          # fi
+        fi
+
+  post_build:
+    commands:
+      - echo "Security scanning completed!"
+      - |
+        if [ -f "reports/security-summary.txt" ]; then
+          echo "=== FINAL SECURITY SUMMARY ==="
+          cat reports/security-summary.txt
+        fi
+
+reports:
+  checkov-junit:
+    files:
+      - 'reports/results_junit.xml'
+    file-format: 'JUNITXML'
+    name: 'Checkov-Security-Report'
+
+artifacts:
+  files:
+    - 'reports/**/*'
+    - '.checkov.yml'
+    - '.secrets.baseline'
+  name: checkov-artifacts
